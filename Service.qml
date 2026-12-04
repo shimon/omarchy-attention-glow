@@ -1,0 +1,430 @@
+import QtQuick
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.Commons
+
+// Attention Glow: windows that ask for attention glow instead of stealing focus.
+//
+// Omarchy lets any window that asks to be activated (a terminal bell from a
+// finished agent, a link handed to the browser) take keyboard focus. This
+// service turns that off at runtime, so the request marks the window urgent
+// instead. An urgent window glows until it is focused: a band of light inside
+// its edges, a little deeper along the bottom, breathing between barely there
+// and lit (GlowEffect.qml). Focusing it plays a short gold "you made it"
+// (LandingEffect.qml), so the right window is easy to spot even after
+// switching workspaces. A key (SUPER + U by default) jumps to the latest one.
+//
+// Nothing is written to the Hyprland config. The focus setting and the key are
+// applied with `hyprctl eval` when the shell starts and again after every
+// config reload. Removing the plugin and running `hyprctl reload` undoes both.
+//
+// Which windows are waiting comes from Hyprland's events (urgent, then the
+// window becoming active or closing), not Quickshell's `urgent` flag, which
+// stays false for windows on the workspace you are looking at. Waiting windows
+// are also tagged `attention` in Hyprland, so they survive a shell restart.
+//
+// Settings, all optional, in ~/.config/omarchy/shell.json:
+//   "plugins": [{
+//     "id": "io.github.shimon.attention-glow",
+//     "color": "#4ade80",          the waiting glow
+//     "landingColor": "#fcd34d",   the arrival
+//     "strength": 1,               scales both, 0 to 2
+//     "jumpKey": "SUPER + U",      "" binds nothing
+//     "stealFocus": false          true leaves Hyprland's focus_on_activate alone
+//   }]
+Item {
+  id: root
+
+  // Injected by omarchy-shell.
+  property var shell: null
+
+  readonly property string pluginId: "io.github.shimon.attention-glow"
+  readonly property string tag: "attention"
+
+  // --- settings --------------------------------------------------------------
+
+  readonly property string defaultJumpKey: "SUPER + U"
+
+  property color glowColor: "#4ade80"
+  property color landingColor: "#fcd34d"
+  property real strength: 1
+  property string jumpKey: root.defaultJumpKey
+  property bool stealFocus: false
+  property bool settingsLoaded: false
+
+  // Off when the user has turned animations off: then the glow holds still
+  // and the landing is skipped.
+  readonly property bool animate: Style.duration(1000) > 0
+
+  readonly property var colorPattern: /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
+  // "MOD + MOD + KEY": letters, digits and underscores only, so a key can be
+  // passed to Hyprland's Lua without any chance of escaping the string.
+  readonly property var keyPattern: /^[A-Za-z0-9_]+( \+ [A-Za-z0-9_]+)*$/
+
+  function readSettings(text) {
+    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, stealFocus: false }
+    try {
+      var config = JSON.parse(String(text || "{}"))
+      var plugins = Array.isArray(config.plugins) ? config.plugins : []
+      for (var i = 0; i < plugins.length; i++) {
+        var entry = plugins[i]
+        if (!entry || entry.id !== root.pluginId) continue
+        if (typeof entry.color === "string" && root.colorPattern.test(entry.color)) next.color = entry.color
+        if (typeof entry.landingColor === "string" && root.colorPattern.test(entry.landingColor)) next.landingColor = entry.landingColor
+        if (typeof entry.strength === "number" && isFinite(entry.strength)) next.strength = Math.max(0, Math.min(2, entry.strength))
+        if (entry.jumpKey === "" || (typeof entry.jumpKey === "string" && entry.jumpKey.length <= 64 && root.keyPattern.test(entry.jumpKey))) next.jumpKey = entry.jumpKey
+        if (typeof entry.stealFocus === "boolean") next.stealFocus = entry.stealFocus
+      }
+    } catch (e) {
+      // A half-written shell.json: keep what we have until it parses again.
+      return
+    }
+    root.glowColor = next.color
+    root.landingColor = next.landingColor
+    root.strength = next.strength
+
+    var hyprChanged = next.jumpKey !== root.jumpKey || next.stealFocus !== root.stealFocus
+    root.jumpKey = next.jumpKey
+    root.stealFocus = next.stealFocus
+    if (!root.settingsLoaded) {
+      root.settingsLoaded = true
+      root.applyHyprland()
+    } else if (hyprChanged) {
+      // A key we bound, or the focus setting we changed, can only be put back
+      // by Hyprland re-reading its config; the reload then applies the new
+      // settings (see configreloaded below).
+      root.hyprctl(["reload"])
+    }
+  }
+
+  FileView {
+    path: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.readSettings(text())
+    onLoadFailed: root.readSettings("{}")
+  }
+
+  // --- Hyprland --------------------------------------------------------------
+
+  function hyprctl(args) {
+    Quickshell.execDetached(["hyprctl"].concat(args))
+  }
+
+  function lua(code) {
+    root.hyprctl(["eval", code])
+  }
+
+  function luaString(value) {
+    return "\"" + String(value).replace(/\\/g, "\\\\").replace(/"/g, "\\\"") + "\""
+  }
+
+  function applyHyprland() {
+    var lines = []
+    if (!root.stealFocus) lines.push("hl.config({ misc = { focus_on_activate = false } })")
+    if (root.jumpKey !== "") {
+      var key = root.luaString(root.jumpKey)
+      var command = root.luaString("omarchy-shell -q " + root.pluginId + " jump")
+      lines.push("hl.unbind(" + key + ")")
+      lines.push("hl.bind(" + key + ", function() hl.exec_cmd(" + command + ") end, { description = \"Focus the window asking for attention\" })")
+    }
+    if (lines.length > 0) root.lua(lines.join("\n"))
+  }
+
+  function selector(address) {
+    return "address:0x" + root.bare(address)
+  }
+
+  function setTag(address, on) {
+    root.lua("hl.dispatch(hl.dsp.window.tag({ tag = " + root.luaString((on ? "+" : "-") + root.tag) + ", window = " + root.luaString(root.selector(address)) + " }))")
+  }
+
+  // Focus the window that most recently asked; with none waiting, the
+  // previously focused window.
+  function jump() {
+    for (var i = root.waiting.length - 1; i >= 0; i--) {
+      if (root.toplevelFor(root.waiting[i]) !== null) {
+        root.lua("hl.dispatch(hl.dsp.focus({ window = " + root.luaString(root.selector(root.waiting[i])) + " }))")
+        return "ok"
+      }
+    }
+    root.lua("local w = hl.get_urgent_window() or hl.get_last_window()\n"
+      + "if w then hl.dispatch(hl.dsp.focus({ window = \"address:\" .. w.address })) end")
+    return "ok"
+  }
+
+  IpcHandler {
+    target: "io.github.shimon.attention-glow"
+
+    // omarchy-shell io.github.shimon.attention-glow jump
+    function jump(): string { return root.jump() }
+    // omarchy-shell io.github.shimon.attention-glow status
+    function status(): string {
+      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, stealFocus: root.stealFocus })
+    }
+  }
+
+  // --- which windows are waiting -------------------------------------------
+
+  // Hyprland addresses as its events write them: hex, no 0x.
+  property var waiting: []
+
+  function bare(address) {
+    return String(address || "").replace(/^0x/, "").toLowerCase()
+  }
+
+  function add(address) {
+    var a = root.bare(address)
+    if (!/^[0-9a-f]+$/.test(a)) return
+    // Tag every time: Hyprland reuses the addresses of closed windows.
+    root.setTag(a, true)
+    // Newest last, for the jump key.
+    root.waiting = root.waiting.filter(function(w) { return w !== a }).concat([a])
+    Hyprland.refreshToplevels()
+  }
+
+  function remove(address, untag) {
+    var a = root.bare(address)
+    if (root.waiting.indexOf(a) === -1) return false
+    root.waiting = root.waiting.filter(function(w) { return w !== a })
+    if (untag) root.setTag(a, false)
+    return true
+  }
+
+  function toplevelFor(address) {
+    var values = Hyprland.toplevels.values
+    for (var i = 0; i < values.length; i++) {
+      if (root.bare(values[i].address) === address) return values[i]
+    }
+    return null
+  }
+
+  // Geometry comes from Hyprland's client list, which Quickshell only reads
+  // when asked: on the events that move windows, and every second while
+  // anything glows, for the moves and resizes that send no event.
+  readonly property var geometryEvents: ["movewindow", "movewindowv2", "openwindow", "changefloatingmode", "fullscreen", "workspacev2", "focusedmonv2", "moveworkspacev2", "activewindowv2"]
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = String(event ? event.name : "")
+      var data = String(event ? event.data : "")
+      if (name === "urgent") {
+        // A terminal can ring while focused; that one needs no glow.
+        var active = Hyprland.activeToplevel
+        if (!active || root.bare(active.address) !== root.bare(data)) root.add(data)
+      } else if (name === "activewindowv2") {
+        if (root.remove(data, true) && root.animate) root.land(data)
+      } else if (name === "closewindow") {
+        root.remove(data, false)
+        root.landed(data)
+      } else if (name === "configreloaded") {
+        root.applyHyprland()
+      }
+      if ((root.waiting.length > 0 || root.landing.length > 0) && root.geometryEvents.indexOf(name) !== -1) Hyprland.refreshToplevels()
+    }
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.waiting.length > 0
+    onTriggered: {
+      // Drop windows that are gone without a closewindow we saw.
+      var live = root.waiting.filter(function(a) { return root.toplevelFor(a) !== null })
+      if (live.length !== root.waiting.length) root.waiting = live
+      Hyprland.refreshToplevels()
+    }
+  }
+
+  // After a shell restart, pick up windows still tagged as waiting.
+  Process {
+    id: restore
+    command: ["hyprctl", "clients", "-j"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var clients = JSON.parse(text)
+          var found = []
+          for (var i = 0; i < clients.length; i++) {
+            var tags = clients[i].tags || []
+            if (tags.indexOf(root.tag) !== -1) found.push(root.bare(clients[i].address))
+          }
+          if (found.length > 0) {
+            root.waiting = root.waiting.concat(found.filter(function(a) { return root.waiting.indexOf(a) === -1 }))
+            Hyprland.refreshToplevels()
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
+  Component.onCompleted: restore.running = true
+
+  // --- landing ---------------------------------------------------------------
+
+  // Windows that were waiting and have just been focused, playing the
+  // landing: {address, since}. The animation runs off `now` and `since`
+  // rather than its own clock, so redrawing the list never restarts it.
+  property var landing: []
+  // Long enough for a workspace sliding in to settle before the light starts.
+  readonly property int landingDelay: 180
+  readonly property int landingDuration: 1200
+  property real now: Date.now()
+
+  FrameAnimation {
+    running: root.landing.length > 0
+    onTriggered: root.now = Date.now()
+  }
+
+  function land(address) {
+    var a = root.bare(address)
+    root.landing = root.landing.filter(function(l) { return l.address !== a }).concat([{ address: a, since: Date.now() }])
+    Hyprland.refreshToplevels()
+  }
+
+  function landed(address) {
+    var a = root.bare(address)
+    root.landing = root.landing.filter(function(l) { return l.address !== a })
+  }
+
+  Timer {
+    interval: 100
+    repeat: true
+    running: root.landing.length > 0
+    onTriggered: {
+      var now = Date.now()
+      var end = root.landingDelay + root.landingDuration
+      var kept = root.landing.filter(function(l) { return now - l.since < end })
+      if (kept.length !== root.landing.length) root.landing = kept
+    }
+  }
+
+  // --- motion ----------------------------------------------------------------
+
+  // 0 to 1 and back, shared so every glow breathes together.
+  property real phase: 0.7
+
+  SequentialAnimation on phase {
+    running: root.animate && root.waiting.length > 0
+    loops: Animation.Infinite
+    NumberAnimation { from: 0; to: 1; duration: 900; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1; to: 0; duration: 900; easing.type: Easing.InOutSine }
+  }
+
+  // --- drawing ---------------------------------------------------------------
+
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      id: overlay
+      required property var modelData
+
+      readonly property var monitor: Hyprland.monitorFor(overlay.modelData)
+
+      // Waiting windows on the workspace this monitor shows, unless another
+      // window there is fullscreen and covering them.
+      readonly property var glows: {
+        var out = []
+        var shown = overlay.monitor ? overlay.monitor.activeWorkspace : null
+        if (!shown) return out
+        // Read so the list updates when windows open, close or move.
+        var _ = Hyprland.toplevels.values.length
+        for (var i = 0; i < root.waiting.length; i++) {
+          var toplevel = root.toplevelFor(root.waiting[i])
+          if (!toplevel || !toplevel.workspace || toplevel.workspace.id !== shown.id) continue
+          var ipc = toplevel.lastIpcObject
+          if (shown.hasFullscreen && !(ipc && ipc.fullscreen)) continue
+          out.push(toplevel)
+        }
+        return out
+      }
+
+      // Windows landing on the workspace this monitor shows.
+      readonly property var landings: {
+        var out = []
+        var shown = overlay.monitor ? overlay.monitor.activeWorkspace : null
+        if (!shown) return out
+        var _ = Hyprland.toplevels.values.length
+        for (var i = 0; i < root.landing.length; i++) {
+          var toplevel = root.toplevelFor(root.landing[i].address)
+          if (toplevel && toplevel.workspace && toplevel.workspace.id === shown.id) out.push({ toplevel: toplevel, since: root.landing[i].since })
+        }
+        return out
+      }
+
+      screen: overlay.modelData
+      visible: overlay.glows.length > 0 || overlay.landings.length > 0
+      anchors { top: true; bottom: true; left: true; right: true }
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "attention-glow"
+      WlrLayershell.layer: WlrLayer.Top
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      mask: Region {}
+
+      Repeater {
+        model: overlay.glows
+
+        Item {
+          id: glow
+          required property var modelData
+
+          readonly property var ipc: glow.modelData.lastIpcObject
+          // Hyprland's `at` and `size` arrive as list-likes, not always JS arrays.
+          readonly property bool placed: !!glow.ipc && !!glow.ipc.at && !!glow.ipc.size && glow.ipc.at.length === 2 && glow.ipc.size.length === 2
+
+          x: glow.placed ? glow.ipc.at[0] - (overlay.monitor ? overlay.monitor.x : 0) : 0
+          y: glow.placed ? glow.ipc.at[1] - (overlay.monitor ? overlay.monitor.y : 0) : 0
+          width: glow.placed ? glow.ipc.size[0] : 0
+          height: glow.placed ? glow.ipc.size[1] : 0
+          visible: glow.placed && glow.width > 0 && glow.height > 0
+          clip: true
+
+          opacity: 0
+          Component.onCompleted: glow.opacity = 1
+          Behavior on opacity { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+
+          GlowEffect {
+            anchors.fill: parent
+            glowColor: root.glowColor
+            strength: root.strength
+            phase: root.phase
+          }
+        }
+      }
+
+      Repeater {
+        model: overlay.landings
+
+        Item {
+          id: arrival
+          required property var modelData
+
+          readonly property var ipc: arrival.modelData.toplevel.lastIpcObject
+          readonly property bool placed: !!arrival.ipc && !!arrival.ipc.at && !!arrival.ipc.size && arrival.ipc.at.length === 2 && arrival.ipc.size.length === 2
+          // 0 to 1 through the landing; below 0 while it waits to start.
+          readonly property real linear: (root.now - arrival.modelData.since - root.landingDelay) / root.landingDuration
+
+          x: arrival.placed ? arrival.ipc.at[0] - (overlay.monitor ? overlay.monitor.x : 0) : 0
+          y: arrival.placed ? arrival.ipc.at[1] - (overlay.monitor ? overlay.monitor.y : 0) : 0
+          width: arrival.placed ? arrival.ipc.size[0] : 0
+          height: arrival.placed ? arrival.ipc.size[1] : 0
+          visible: arrival.placed && arrival.width > 0 && arrival.height > 0 && arrival.linear >= 0 && arrival.linear < 1
+
+          LandingEffect {
+            anchors.fill: parent
+            glowColor: root.landingColor
+            strength: root.strength
+            autoplay: false
+            progress: 1 - Math.pow(1 - Math.max(0, Math.min(1, arrival.linear)), 3)
+          }
+        }
+      }
+    }
+  }
+}
