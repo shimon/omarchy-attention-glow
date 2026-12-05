@@ -6,7 +6,8 @@ the [Omarchy](https://omarchy.org) shell.
 ![A coding agent finishes while you type notes: its window glows green, then plays a gold landing when you jump to it](docs/demo.gif)
 
 A coding agent finishes while you type notes. Its terminal glows instead of
-taking your keyboard, and one key takes you there. ([Full-quality video](docs/demo.mp4))
+taking your keyboard, and when you get there, by pointer here or by the jump
+key, it lights up gold. ([Full-quality video](docs/demo.mp4))
 
 ## Why
 
@@ -70,7 +71,8 @@ All settings are optional. They go in the plugin's entry in
     "landingColor": "#fcd34d",
     "strength": 1,
     "jumpKey": "SUPER + U",
-    "stealFocus": false
+    "stealFocus": false,
+    "landOnNewWindows": true
   }
 ]
 ```
@@ -82,6 +84,7 @@ All settings are optional. They go in the plugin's entry in
 | `strength` | `1` | Scales both effects, from `0` to `2`. |
 | `jumpKey` | `"SUPER + U"` | Hyprland key syntax: modifiers and a key joined by ` + `. `""` binds nothing. |
 | `stealFocus` | `false` | `true` leaves Hyprland's `focus_on_activate` alone. Windows that ask still take focus, so nothing will glow. |
+| `landOnNewWindows` | `true` | Many apps ask for attention as their window opens, so a new window plays the landing as it gets focus. `false` keeps the landing for windows you come back to. |
 
 Changes apply when you save. A new `jumpKey` or `stealFocus` triggers a
 `hyprctl reload`, which is how Hyprland puts back what the plugin changed
@@ -196,7 +199,7 @@ height, and effect. In `GlowEffect.qml`, `floor` and `peak` set how faint and
 how bright the breath goes.
 
 `tools/demo/record.sh` records the demo video and screenshots in `docs/`. It
-takes over your focused monitor for about 25 seconds, on an empty workspace
+takes over your focused monitor for about 15 seconds, on an empty workspace
 (49 unless you set `DEMO_WORKSPACE`), silences notifications while it runs,
 and puts everything back afterwards. It needs `gpu-screen-recorder`, `ffmpeg`,
 `jq` and Ghostty.

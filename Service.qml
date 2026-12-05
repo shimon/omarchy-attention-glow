@@ -32,7 +32,8 @@ import qs.Commons
 //     "landingColor": "#fcd34d",   the arrival
 //     "strength": 1,               scales both, 0 to 2
 //     "jumpKey": "SUPER + U",      "" binds nothing
-//     "stealFocus": false          true leaves Hyprland's focus_on_activate alone
+//     "stealFocus": false,         true leaves Hyprland's focus_on_activate alone
+//     "landOnNewWindows": true     false skips the landing for windows that just opened
 //   }]
 Item {
   id: root
@@ -52,6 +53,9 @@ Item {
   property real strength: 1
   property string jumpKey: root.defaultJumpKey
   property bool stealFocus: false
+  // Many apps ask for attention as their window opens, and then get focus
+  // anyway, so a new window plays the landing too. This turns that off.
+  property bool landOnNewWindows: true
   property bool settingsLoaded: false
 
   // Off when the user has turned animations off: then the glow holds still
@@ -64,7 +68,7 @@ Item {
   readonly property var keyPattern: /^[A-Za-z0-9_]+( \+ [A-Za-z0-9_]+)*$/
 
   function readSettings(text) {
-    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, stealFocus: false }
+    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, stealFocus: false, landOnNewWindows: true }
     try {
       var config = JSON.parse(String(text || "{}"))
       var plugins = Array.isArray(config.plugins) ? config.plugins : []
@@ -76,6 +80,7 @@ Item {
         if (typeof entry.strength === "number" && isFinite(entry.strength)) next.strength = Math.max(0, Math.min(2, entry.strength))
         if (entry.jumpKey === "" || (typeof entry.jumpKey === "string" && entry.jumpKey.length <= 64 && root.keyPattern.test(entry.jumpKey))) next.jumpKey = entry.jumpKey
         if (typeof entry.stealFocus === "boolean") next.stealFocus = entry.stealFocus
+        if (typeof entry.landOnNewWindows === "boolean") next.landOnNewWindows = entry.landOnNewWindows
       }
     } catch (e) {
       // A half-written shell.json: keep what we have until it parses again.
@@ -84,6 +89,7 @@ Item {
     root.glowColor = next.color
     root.landingColor = next.landingColor
     root.strength = next.strength
+    root.landOnNewWindows = next.landOnNewWindows
 
     var hyprChanged = next.jumpKey !== root.jumpKey || next.stealFocus !== root.stealFocus
     root.jumpKey = next.jumpKey
@@ -163,7 +169,7 @@ Item {
     function jump(): string { return root.jump() }
     // omarchy-shell io.github.shimon.attention-glow status
     function status(): string {
-      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, stealFocus: root.stealFocus })
+      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, stealFocus: root.stealFocus, landOnNewWindows: root.landOnNewWindows })
     }
   }
 
@@ -194,6 +200,30 @@ Item {
     return true
   }
 
+  // When each window opened, for the last few seconds: address -> ms.
+  property var openedAt: ({})
+  // A window focused this soon after opening counts as new.
+  readonly property int newWindowGrace: 3000
+
+  function opened(address) {
+    var now = Date.now()
+    var kept = {}
+    for (var a in root.openedAt) {
+      if (now - root.openedAt[a] < root.newWindowGrace) kept[a] = root.openedAt[a]
+    }
+    kept[root.bare(address)] = now
+    root.openedAt = kept
+  }
+
+  function forgetOpened(address) {
+    delete root.openedAt[root.bare(address)]
+  }
+
+  function isNew(address) {
+    var at = root.openedAt[root.bare(address)]
+    return at !== undefined && Date.now() - at < root.newWindowGrace
+  }
+
   function toplevelFor(address) {
     var values = Hyprland.toplevels.values
     for (var i = 0; i < values.length; i++) {
@@ -217,10 +247,14 @@ Item {
         var active = Hyprland.activeToplevel
         if (!active || root.bare(active.address) !== root.bare(data)) root.add(data)
       } else if (name === "activewindowv2") {
-        if (root.remove(data, true) && root.animate) root.land(data)
+        if (root.remove(data, true) && root.animate && (root.landOnNewWindows || !root.isNew(data))) root.land(data)
+      } else if (name === "openwindow") {
+        // openwindow>>ADDRESS,WORKSPACE,CLASS,TITLE
+        root.opened(data.split(",")[0])
       } else if (name === "closewindow") {
         root.remove(data, false)
         root.landed(data)
+        root.forgetOpened(data)
       } else if (name === "configreloaded") {
         root.applyHyprland()
       }
