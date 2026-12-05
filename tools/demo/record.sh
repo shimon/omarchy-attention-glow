@@ -100,20 +100,28 @@ done
 rang=$(date +%s.%N)
 sleep 2.8
 
-# Glide the pointer over to the glowing window, easing in and out, and click.
+# Glide the pointer over to the glowing window, easing in and out, to a stop
+# a little inside it. Hyprland's focus follows the mouse, so the window gets
+# focus the moment the pointer crosses into it; moving the pointer from a
+# script doesn't trigger that, so the script focuses it at the crossing.
 read -r ax ay < <(center "$agent")
+edge=$(hyprctl clients -j | jq -r --arg a "$agent" '.[] | select(.address == $a) | .at[0] + .size[0]')
+ax=$((edge - 240))
 ay=$((ay + 60))
-steps=45
+steps=40
+focused=""
 glide_from=$(date +%s.%N)
 for i in $(seq 1 $steps); do
   read -r x y < <(awk -v i="$i" -v n="$steps" -v x0="$nx" -v y0="$ny" -v x1="$ax" -v y1="$ay" \
     'BEGIN { t = i / n; e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ^ 3 / 2; printf "%d %d\n", x0 + (x1 - x0) * e, y0 + (y1 - y0) * e }')
   pointer "$x" "$y"
+  if [ -z "$focused" ] && [ "$x" -lt "$edge" ]; then
+    hyprctl eval "hl.dispatch(hl.dsp.focus({ window = \"address:$agent\" }))" >/dev/null
+    focused=$(date +%s.%N)
+  fi
   sleep 0.016
 done
 glide_to=$(date +%s.%N)
-sleep 0.25
-hyprctl eval "hl.dispatch(hl.dsp.focus({ window = \"address:$agent\" }))" >/dev/null
 sleep 2.4
 stopped=$(date +%s.%N)
 kill -INT "$recorder"; wait "$recorder" 2>/dev/null || true
@@ -140,7 +148,7 @@ ffmpeg -loglevel error -y -i "$raw" -i "$here/pointer.png" \
 ffmpeg -loglevel error -y -i "$full" -vf "scale=1920:-2" -c:v libx264 -crf 24 -preset slow -pix_fmt yuv420p -movflags +faststart "$out/demo.mp4"
 ffmpeg -loglevel error -y -i "$full" -vf "fps=10,scale=960:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" "$out/demo.gif"
 ffmpeg -loglevel error -y -ss "$(awk -v a="$(video_time "$rang")" 'BEGIN { print a + 2.2 }')" -i "$full" -frames:v 1 -vf "scale=1440:-2" "$out/waiting.png"
-# The gold is brightest about 0.4s after the click, which is 2.4s before the end.
-ffmpeg -loglevel error -y -sseof -2.05 -i "$full" -frames:v 1 -vf "scale=1440:-2" "$out/landing.png"
+# The gold is brightest about 0.4s after the window gets focus.
+ffmpeg -loglevel error -y -ss "$(awk -v a="$(video_time "$focused")" 'BEGIN { print a + 0.4 }')" -i "$full" -frames:v 1 -vf "scale=1440:-2" "$out/landing.png"
 rm -f "$full"
 echo "$out: demo.mp4 demo.gif waiting.png landing.png"
