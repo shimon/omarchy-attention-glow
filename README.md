@@ -56,9 +56,17 @@ You need Omarchy with its Quickshell-based shell and the Lua Hyprland config
 omarchy plugin add https://github.com/shimon/omarchy-attention-glow --enable
 ```
 
-That's all. Nothing is written into your Hyprland config: the plugin applies
-its two Hyprland settings at runtime (see [How it works](#how-it-works)). If the
-glow doesn't show up straight away, run `omarchy restart shell`.
+That's all. If the glow doesn't show up straight away, run
+`omarchy restart shell`.
+
+**What enabling it changes.** While the plugin runs, Hyprland's
+`misc.focus_on_activate` is off. That's the point of the plugin: a window that
+asks for focus can only wait and glow if it doesn't get focus. The plugin also
+binds the jump key, SUPER + U, but only if nothing else uses that key. Both
+are applied at runtime, never written into your config files (see
+[How it works](#how-it-works)), and both are settings: `stealFocus` and
+`jumpKey` below. Removing the plugin and running `hyprctl reload` puts
+everything back.
 
 To try it, run this in a terminal, then focus another window within three
 seconds:
@@ -101,9 +109,12 @@ Changes apply when you save. A new `jumpKey` or `stealFocus` triggers a
 `hyprctl reload`, which is how Hyprland puts back what the plugin changed
 before it applies the new values.
 
-The jump key is bound after your own bindings, so it replaces whatever that key
-did before. SUPER + U is unbound in a stock Omarchy setup. If you'd rather have
-SUPER + W, as the author does, note that stock Omarchy uses it to close windows.
+The default key, SUPER + U, is unbound in a stock Omarchy setup. If something
+else already uses it, the plugin leaves that binding alone, doesn't bind a
+jump key, and tells you with a notification; `status` shows it too. A key you
+set yourself in `jumpKey` is different: setting it is your choice, so it
+replaces whatever that key did before. If you'd rather have SUPER + W, as the
+author does, note that stock Omarchy uses it to close windows.
 
 With animations off (`omarchy toggle animations`), the glow holds still and the
 landing is skipped.
@@ -157,7 +168,8 @@ The plugin is a single Omarchy shell `service`:
 - **Hyprland settings.** When the shell starts, and after every Hyprland
   config reload, it runs `hyprctl eval` to set
   `misc.focus_on_activate = false` and to bind the jump key to
-  `omarchy-shell io.github.shimon.attention-glow jump`. A config reload throws
+  `omarchy-shell io.github.shimon.attention-glow jump`. Before binding the
+  default key it checks `hyprctl binds -j` and skips a key that's taken. A config reload throws
   both away, so the plugin applies them again on Hyprland's `configreloaded`
   event.
 - **Which windows are waiting.** The plugin follows Hyprland's own events. A

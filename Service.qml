@@ -15,6 +15,8 @@ import qs.Commons
 // and lit (GlowEffect.qml). Focusing it plays a short gold "you made it"
 // (LandingEffect.qml), so the right window is easy to spot even after
 // switching workspaces. A key (SUPER + U by default) jumps to the latest one.
+// The default key is bound only if nothing else uses it; a key the user sets
+// in jumpKey replaces what was there.
 //
 // Nothing is written to the Hyprland config. The focus setting and the key are
 // applied with `hyprctl eval` when the shell starts and again after every
@@ -31,7 +33,7 @@ import qs.Commons
 //     "color": "#4ade80",          the waiting glow
 //     "landingColor": "#fcd34d",   the arrival
 //     "strength": 1,               scales both, 0 to 2
-//     "jumpKey": "SUPER + U",      "" binds nothing
+//     "jumpKey": "SUPER + U",      "" binds nothing; the default only if free
 //     "stealFocus": false,         true leaves Hyprland's focus_on_activate alone
 //     "landOnNewWindows": true     false skips the landing for windows that just opened
 //   }]
@@ -52,6 +54,11 @@ Item {
   property color landingColor: "#fcd34d"
   property real strength: 1
   property string jumpKey: root.defaultJumpKey
+  // True when the user set jumpKey themselves. Only then may the jump key
+  // replace a binding that's already on that key.
+  property bool jumpKeyChosen: false
+  // What already uses the default jump key, when that kept us from binding it.
+  property string jumpKeyTakenBy: ""
   property bool stealFocus: false
   // Many apps ask for attention as their window opens, and then get focus
   // anyway, so a new window plays the landing too. This turns that off.
@@ -68,7 +75,7 @@ Item {
   readonly property var keyPattern: /^[A-Za-z0-9_]+( \+ [A-Za-z0-9_]+)*$/
 
   function readSettings(text) {
-    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, stealFocus: false, landOnNewWindows: true }
+    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, jumpKeyChosen: false, stealFocus: false, landOnNewWindows: true }
     try {
       var config = JSON.parse(String(text || "{}"))
       var plugins = Array.isArray(config.plugins) ? config.plugins : []
@@ -78,7 +85,10 @@ Item {
         if (typeof entry.color === "string" && root.colorPattern.test(entry.color)) next.color = entry.color
         if (typeof entry.landingColor === "string" && root.colorPattern.test(entry.landingColor)) next.landingColor = entry.landingColor
         if (typeof entry.strength === "number" && isFinite(entry.strength)) next.strength = Math.max(0, Math.min(2, entry.strength))
-        if (entry.jumpKey === "" || (typeof entry.jumpKey === "string" && entry.jumpKey.length <= 64 && root.keyPattern.test(entry.jumpKey))) next.jumpKey = entry.jumpKey
+        if (entry.jumpKey === "" || (typeof entry.jumpKey === "string" && entry.jumpKey.length <= 64 && root.keyPattern.test(entry.jumpKey))) {
+          next.jumpKey = entry.jumpKey
+          next.jumpKeyChosen = true
+        }
         if (typeof entry.stealFocus === "boolean") next.stealFocus = entry.stealFocus
         if (typeof entry.landOnNewWindows === "boolean") next.landOnNewWindows = entry.landOnNewWindows
       }
@@ -91,8 +101,9 @@ Item {
     root.strength = next.strength
     root.landOnNewWindows = next.landOnNewWindows
 
-    var hyprChanged = next.jumpKey !== root.jumpKey || next.stealFocus !== root.stealFocus
+    var hyprChanged = next.jumpKey !== root.jumpKey || next.jumpKeyChosen !== root.jumpKeyChosen || next.stealFocus !== root.stealFocus
     root.jumpKey = next.jumpKey
+    root.jumpKeyChosen = next.jumpKeyChosen
     root.stealFocus = next.stealFocus
     if (!root.settingsLoaded) {
       root.settingsLoaded = true
@@ -128,16 +139,64 @@ Item {
     return "\"" + String(value).replace(/\\/g, "\\\\").replace(/"/g, "\\\"") + "\""
   }
 
+  readonly property string bindDescription: "Focus the window asking for attention"
+
   function applyHyprland() {
-    var lines = []
-    if (!root.stealFocus) lines.push("hl.config({ misc = { focus_on_activate = false } })")
-    if (root.jumpKey !== "") {
-      var key = root.luaString(root.jumpKey)
-      var command = root.luaString("omarchy-shell -q " + root.pluginId + " jump")
-      lines.push("hl.unbind(" + key + ")")
-      lines.push("hl.bind(" + key + ", function() hl.exec_cmd(" + command + ") end, { description = \"Focus the window asking for attention\" })")
+    if (!root.stealFocus) root.lua("hl.config({ misc = { focus_on_activate = false } })")
+    root.jumpKeyTakenBy = ""
+    if (root.jumpKey === "") return
+    // A key the user chose replaces whatever was on it. The default key is
+    // bound only if it's free: check Hyprland's bindings first.
+    if (root.jumpKeyChosen) root.bindJumpKey(true)
+    else binds.running = true
+  }
+
+  function bindJumpKey(replace) {
+    var key = root.luaString(root.jumpKey)
+    var command = root.luaString("omarchy-shell -q " + root.pluginId + " jump")
+    root.lua((replace ? "hl.unbind(" + key + ")\n" : "")
+      + "hl.bind(" + key + ", function() hl.exec_cmd(" + command + ") end, { description = " + root.luaString(root.bindDescription) + " })")
+  }
+
+  // Hyprland's modifier bits, as `hyprctl binds -j` reports them in modmask.
+  readonly property var modBits: ({ SHIFT: 1, CAPS: 2, CTRL: 4, CONTROL: 4, ALT: 8, MOD2: 16, MOD3: 32, SUPER: 64, WIN: 64, LOGO: 64, MOD4: 64, MOD5: 128 })
+
+  // The binding already on the jump key in the default submap, or null.
+  function existingBinding(list) {
+    var parts = root.jumpKey.toUpperCase().split(" + ")
+    var key = parts.pop()
+    var mask = 0
+    for (var i = 0; i < parts.length; i++) mask |= (root.modBits[parts[i]] || 0)
+    for (var j = 0; j < list.length; j++) {
+      var b = list[j]
+      if (!b.mouse && b.submap === "" && b.modmask === mask && String(b.key).toUpperCase() === key) return b
     }
-    if (lines.length > 0) root.lua(lines.join("\n"))
+    return null
+  }
+
+  property string warnedKey: ""
+
+  Process {
+    id: binds
+    command: ["hyprctl", "binds", "-j"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var existing = null
+        try { existing = root.existingBinding(JSON.parse(text)) } catch (e) {}
+        if (existing === null) {
+          root.bindJumpKey(false)
+        } else if (existing.description !== root.bindDescription) {
+          root.jumpKeyTakenBy = existing.description || existing.dispatcher || "another binding"
+          if (root.warnedKey !== root.jumpKey) {
+            root.warnedKey = root.jumpKey
+            Quickshell.execDetached(["notify-send", "-a", "Attention Glow", "Jump key not bound",
+              root.jumpKey + " is already used for “" + root.jumpKeyTakenBy + "”, so it was left alone. "
+              + "Set \"jumpKey\" in the plugin's entry in shell.json to pick a key."])
+          }
+        }
+        // Otherwise it's our own binding from before, still in place.
+      }
+    }
   }
 
   function selector(address) {
@@ -169,7 +228,7 @@ Item {
     function jump(): string { return root.jump() }
     // omarchy-shell io.github.shimon.attention-glow status
     function status(): string {
-      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, stealFocus: root.stealFocus, landOnNewWindows: root.landOnNewWindows })
+      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, jumpKeyBound: root.jumpKey !== "" && root.jumpKeyTakenBy === "", jumpKeyTakenBy: root.jumpKeyTakenBy, stealFocus: root.stealFocus, landOnNewWindows: root.landOnNewWindows })
     }
   }
 
