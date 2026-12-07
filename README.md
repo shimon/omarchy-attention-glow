@@ -3,19 +3,30 @@
 **Windows that ask for attention glow instead of stealing focus.** A plugin for
 the [Omarchy](https://omarchy.org) shell.
 
+Have you ever experienced the annoyance of an app stealing your focus?
+You're happily writing, and one of your agents decides it needs your
+attention... and suddenly half the word you were typing ends up in the
+wrong window.
+
+**No more!** Now you can lose that disruptive experience, but still
+get a strong visual indicator that your attention is requested. You
+also get a keyboard shortcut to jump to the activated window, and a
+nice animation to show when you've landed there.
+
 ![A coding agent finishes while you type notes: its window glows green, then plays a gold landing when you jump to it](docs/demo.gif)
 
-A coding agent finishes while you type notes. Its terminal glows instead of
-taking your keyboard, and when you get there, by pointer here or by the jump
-key, it lights up gold. ([Full-quality video](docs/demo.mp4))
+The video above: A coding agent finishes while you type notes. Its
+terminal glows instead of taking your keyboard, and when you get
+there, by pointer (shown) or by the jump key, it lights up
+gold. ([Full-quality video](docs/demo.mp4))
 
 ## Why
 
-By default Omarchy's Hyprland gives keyboard focus to any window that asks for
-it (`misc.focus_on_activate = true`). Apps ask more often than you'd think. A
-terminal rings its bell when a coding agent finishes. A link gets handed to the
-browser. A chat app wants to be seen. When it happens mid-sentence, whatever
-you were typing lands in the wrong window.
+By default Omarchy's Hyprland gives keyboard focus to any window that
+asks for it (`misc.focus_on_activate = true`). Apps ask a lot. A
+terminal rings its bell when a coding agent finishes. A link gets
+handed to the browser. A chat app wants to be seen. When it happens
+mid-sentence, whatever you were typing lands in the wrong window.
 
 With Attention Glow, a window that asks is marked *urgent* and keeps waiting
 until you get to it:
