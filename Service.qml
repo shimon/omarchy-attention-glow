@@ -75,9 +75,12 @@ Item {
   readonly property var keyPattern: /^[A-Za-z0-9_]+( \+ [A-Za-z0-9_]+)*$/
 
   function readSettings(text) {
+    // An empty read is shell.json caught mid-write (truncated, not yet
+    // filled), not a file without settings: wait for the next read.
+    if (String(text || "").trim() === "") return
     var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, jumpKeyChosen: false, stealFocus: false, landOnNewWindows: true }
     try {
-      var config = JSON.parse(String(text || "{}"))
+      var config = JSON.parse(String(text))
       var plugins = Array.isArray(config.plugins) ? config.plugins : []
       for (var i = 0; i < plugins.length; i++) {
         var entry = plugins[i]
@@ -107,12 +110,17 @@ Item {
     root.stealFocus = next.stealFocus
     if (!root.settingsLoaded) {
       root.settingsLoaded = true
-      root.applyHyprland()
+      // The shell starts a fresh copy of this service when its settings
+      // change, so the change can arrive here, as a first load. If this
+      // Hyprland session still holds a different key or focus setting from
+      // an earlier run, reload to clear it; the reload applies the new ones.
+      if (root.staleInHyprland()) root.reloadHyprland()
+      else root.applyHyprland()
     } else if (hyprChanged) {
       // A key we bound, or the focus setting we changed, can only be put back
       // by Hyprland re-reading its config; the reload then applies the new
       // settings (see configreloaded below).
-      root.hyprctl(["reload"])
+      root.reloadHyprland()
     }
   }
 
@@ -123,6 +131,40 @@ Item {
     onFileChanged: reload()
     onLoaded: root.readSettings(text())
     onLoadFailed: root.readSettings("{}")
+  }
+
+  // What this plugin last applied in which Hyprland session, kept in the
+  // runtime dir so it lasts exactly as long as the login.
+  readonly property string hyprInstance: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || ""
+
+  FileView {
+    id: appliedFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/" + root.pluginId + ".json"
+    blockLoading: true
+    printErrors: false
+  }
+
+  function appliedState() {
+    return { instance: root.hyprInstance, jumpKey: root.jumpKey, jumpKeyChosen: root.jumpKeyChosen, stealFocus: root.stealFocus }
+  }
+
+  function staleInHyprland() {
+    try {
+      var last = JSON.parse(appliedFile.text())
+      var now = root.appliedState()
+      return last.instance === now.instance
+        && (last.reloading === true || last.jumpKey !== now.jumpKey || last.jumpKeyChosen !== now.jumpKeyChosen || last.stealFocus !== now.stealFocus)
+    } catch (e) {
+      return false
+    }
+  }
+
+  // A reload in flight, marked so that a fresh copy of this service, which may
+  // miss the reload's event, reloads again rather than applying settings the
+  // reload is about to wipe.
+  function reloadHyprland() {
+    appliedFile.setText(JSON.stringify({ instance: root.hyprInstance, reloading: true }))
+    root.hyprctl(["reload"])
   }
 
   // --- Hyprland --------------------------------------------------------------
@@ -142,13 +184,28 @@ Item {
   readonly property string bindDescription: "Focus the window asking for attention"
 
   function applyHyprland() {
+    appliedFile.setText(JSON.stringify(root.appliedState()))
     if (!root.stealFocus) root.lua("hl.config({ misc = { focus_on_activate = false } })")
     root.jumpKeyTakenBy = ""
     if (root.jumpKey === "") return
     // A key the user chose replaces whatever was on it. The default key is
     // bound only if it's free: check Hyprland's bindings first.
     if (root.jumpKeyChosen) root.bindJumpKey(true)
-    else binds.running = true
+    else root.checkDefaultKey()
+  }
+
+  // The key a running check is for, and whether another check was asked for
+  // while it ran.
+  property string checkingKey: ""
+  property bool recheck: false
+
+  function checkDefaultKey() {
+    if (binds.running) {
+      root.recheck = true
+      return
+    }
+    root.checkingKey = root.jumpKey
+    binds.running = true
   }
 
   function bindJumpKey(replace) {
@@ -179,8 +236,16 @@ Item {
   Process {
     id: binds
     command: ["hyprctl", "binds", "-j"]
+    onExited: {
+      if (!root.recheck) return
+      root.recheck = false
+      Qt.callLater(root.checkDefaultKey)
+    }
     stdout: StdioCollector {
       onStreamFinished: {
+        // Settings that changed while the check ran have been applied, or
+        // will be, by a later round: this result no longer applies.
+        if (root.jumpKeyChosen || root.jumpKey !== root.checkingKey) return
         var existing = null
         try { existing = root.existingBinding(JSON.parse(text)) } catch (e) {}
         if (existing === null) {
@@ -189,9 +254,13 @@ Item {
           root.jumpKeyTakenBy = existing.description || existing.dispatcher || "another binding"
           if (root.warnedKey !== root.jumpKey) {
             root.warnedKey = root.jumpKey
-            Quickshell.execDetached(["notify-send", "-a", "Attention Glow", "Jump key not bound",
-              root.jumpKey + " is already used for “" + root.jumpKeyTakenBy + "”, so it was left alone. "
-              + "Set \"jumpKey\" in the plugin's entry in shell.json to pick a key."])
+            // Sticky, so it waits until dismissed rather than fading before
+            // it's read; short enough to fit a collapsed card's three lines.
+            var used = root.jumpKeyTakenBy.length > 40 ? root.jumpKeyTakenBy.slice(0, 39) + "…" : root.jumpKeyTakenBy
+            Quickshell.execDetached(["notify-send", "-a", "Attention Glow", "-h", "boolean:omarchy-sticky:true",
+              "Attention Glow: " + root.jumpKey + " is taken",
+              "Kept your “" + used + "” binding, so there's no jump key. "
+              + "Set jumpKey in shell.json to pick one."])
           }
         }
         // Otherwise it's our own binding from before, still in place.
