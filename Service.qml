@@ -8,9 +8,10 @@ import qs.Commons
 // Attention Glow: windows that ask for attention glow instead of stealing focus.
 //
 // Omarchy lets any window that asks to be activated (a terminal bell from a
-// finished agent, a link handed to the browser) take keyboard focus. This
-// service turns that off at runtime, so the request marks the window urgent
-// instead. An urgent window glows until it is focused: a band of light inside
+// finished agent, a link handed to the browser) take keyboard focus. Once the
+// user agrees (a notification asks on first run, or holdFocusRequests in
+// shell.json), this service turns that off at runtime, so the request marks
+// the window urgent instead. An urgent window glows until it is focused: a band of light inside
 // its edges, a little deeper along the bottom, breathing between barely there
 // and lit (GlowEffect.qml). Focusing it plays a short gold "you made it"
 // (LandingEffect.qml), so the right window is easy to spot even after
@@ -21,6 +22,8 @@ import qs.Commons
 // Nothing is written to the Hyprland config. The focus setting and the key are
 // applied with `hyprctl eval` when the shell starts and again after every
 // config reload. Removing the plugin and running `hyprctl reload` undoes both.
+// The only file the plugin writes is its own entry in shell.json, when the
+// user answers the first-run question or runs `holdFocusRequests on|off`.
 //
 // Which windows are waiting comes from Hyprland's events (urgent, then the
 // window becoming active or closing), not Quickshell's `urgent` flag, which
@@ -34,7 +37,8 @@ import qs.Commons
 //     "landingColor": "#fcd34d",   the arrival
 //     "strength": 1,               scales both, 0 to 2
 //     "jumpKey": "SUPER + U",      "" binds nothing; the default only if free
-//     "stealFocus": false,         true leaves Hyprland's focus_on_activate alone
+//     "holdFocusRequests": true,   turns Hyprland's focus_on_activate off; unset
+//                                  means not decided yet, so a notification asks
 //     "landOnNewWindows": true     false skips the landing for windows that just opened
 //   }]
 Item {
@@ -59,7 +63,14 @@ Item {
   property bool jumpKeyChosen: false
   // What already uses the default jump key, when that kept us from binding it.
   property string jumpKeyTakenBy: ""
-  property bool stealFocus: false
+  // Hold focus requests: turn Hyprland's focus_on_activate off so a window
+  // that asks waits and glows. Off until the user says so.
+  property bool holdFocus: false
+  // Whether the user has decided (holdFocusRequests is in shell.json). Until
+  // then, a notification asks.
+  property bool holdFocusChosen: false
+  // The plugin's entry in shell.json as last read, to write the answer back.
+  property var rawEntry: ({})
   // Many apps ask for attention as their window opens, and then get focus
   // anyway, so a new window plays the landing too. This turns that off.
   property bool landOnNewWindows: true
@@ -78,13 +89,14 @@ Item {
     // An empty read is shell.json caught mid-write (truncated, not yet
     // filled), not a file without settings: wait for the next read.
     if (String(text || "").trim() === "") return
-    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, jumpKeyChosen: false, stealFocus: false, landOnNewWindows: true }
+    var next = { color: "#4ade80", landingColor: "#fcd34d", strength: 1, jumpKey: root.defaultJumpKey, jumpKeyChosen: false, holdFocus: false, holdFocusChosen: false, landOnNewWindows: true, raw: {} }
     try {
       var config = JSON.parse(String(text))
       var plugins = Array.isArray(config.plugins) ? config.plugins : []
       for (var i = 0; i < plugins.length; i++) {
         var entry = plugins[i]
         if (!entry || entry.id !== root.pluginId) continue
+        next.raw = entry
         if (typeof entry.color === "string" && root.colorPattern.test(entry.color)) next.color = entry.color
         if (typeof entry.landingColor === "string" && root.colorPattern.test(entry.landingColor)) next.landingColor = entry.landingColor
         if (typeof entry.strength === "number" && isFinite(entry.strength)) next.strength = Math.max(0, Math.min(2, entry.strength))
@@ -92,7 +104,14 @@ Item {
           next.jumpKey = entry.jumpKey
           next.jumpKeyChosen = true
         }
-        if (typeof entry.stealFocus === "boolean") next.stealFocus = entry.stealFocus
+        if (typeof entry.holdFocusRequests === "boolean") {
+          next.holdFocus = entry.holdFocusRequests
+          next.holdFocusChosen = true
+        } else if (typeof entry.stealFocus === "boolean") {
+          // 1.0's name for the opposite setting.
+          next.holdFocus = !entry.stealFocus
+          next.holdFocusChosen = true
+        }
         if (typeof entry.landOnNewWindows === "boolean") next.landOnNewWindows = entry.landOnNewWindows
       }
     } catch (e) {
@@ -103,11 +122,13 @@ Item {
     root.landingColor = next.landingColor
     root.strength = next.strength
     root.landOnNewWindows = next.landOnNewWindows
+    root.rawEntry = next.raw
+    root.holdFocusChosen = next.holdFocusChosen
 
-    var hyprChanged = next.jumpKey !== root.jumpKey || next.jumpKeyChosen !== root.jumpKeyChosen || next.stealFocus !== root.stealFocus
+    var hyprChanged = next.jumpKey !== root.jumpKey || next.jumpKeyChosen !== root.jumpKeyChosen || next.holdFocus !== root.holdFocus
     root.jumpKey = next.jumpKey
     root.jumpKeyChosen = next.jumpKeyChosen
-    root.stealFocus = next.stealFocus
+    root.holdFocus = next.holdFocus
     if (!root.settingsLoaded) {
       root.settingsLoaded = true
       // The shell starts a fresh copy of this service when its settings
@@ -122,6 +143,14 @@ Item {
       // settings (see configreloaded below).
       root.reloadHyprland()
     }
+    if (!root.holdFocusChosen) askTimer.restart()
+  }
+
+  // A moment after startup, so the shell's notifications are up to show it.
+  Timer {
+    id: askTimer
+    interval: 4000
+    onTriggered: if (!root.holdFocusChosen) root.ask()
   }
 
   FileView {
@@ -145,7 +174,7 @@ Item {
   }
 
   function appliedState() {
-    return { instance: root.hyprInstance, jumpKey: root.jumpKey, jumpKeyChosen: root.jumpKeyChosen, stealFocus: root.stealFocus }
+    return { instance: root.hyprInstance, jumpKey: root.jumpKey, jumpKeyChosen: root.jumpKeyChosen, holdFocus: root.holdFocus }
   }
 
   function staleInHyprland() {
@@ -153,7 +182,7 @@ Item {
       var last = JSON.parse(appliedFile.text())
       var now = root.appliedState()
       return last.instance === now.instance
-        && (last.reloading === true || last.jumpKey !== now.jumpKey || last.jumpKeyChosen !== now.jumpKeyChosen || last.stealFocus !== now.stealFocus)
+        && (last.reloading === true || last.jumpKey !== now.jumpKey || last.jumpKeyChosen !== now.jumpKeyChosen || last.holdFocus !== now.holdFocus)
     } catch (e) {
       return false
     }
@@ -165,6 +194,45 @@ Item {
   function reloadHyprland() {
     appliedFile.setText(JSON.stringify({ instance: root.hyprInstance, reloading: true }))
     root.hyprctl(["reload"])
+  }
+
+  // --- the first-run question ----------------------------------------------
+
+  // Asked once per login while the user hasn't decided. The runtime dir
+  // remembers that it was asked, since the shell starts fresh copies of this
+  // service. A sticky notification, so it waits to be answered; its buttons
+  // run holdFocusRequests below, which saves the answer in shell.json.
+  FileView {
+    id: askedFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/" + root.pluginId + ".asked"
+    blockLoading: true
+    printErrors: false
+  }
+
+  function ask() {
+    if (askedFile.text().trim() === root.hyprInstance) return
+    askedFile.setText(root.hyprInstance)
+    var target = ["omarchy-shell", "-q", root.pluginId, "holdFocusRequests"]
+    Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Attention Glow", "--sticky",
+      "Attention Glow: hold focus requests?",
+      "Windows that ask for focus glow and wait for you, instead of taking your keyboard.",
+      "--action", "Turn on"].concat(target, ["on"], ["--action", "No thanks"], target, ["off"]))
+  }
+
+  // Save the answer in the plugin's entry in shell.json. The shell then reads
+  // it back like any other setting change.
+  function setHoldFocus(on) {
+    var entry = {}
+    for (var k in root.rawEntry) if (k !== "id" && k !== "stealFocus") entry[k] = root.rawEntry[k]
+    entry.holdFocusRequests = on
+    var saved = root.shell && typeof root.shell.updateEntryInline === "function"
+      && root.shell.updateEntryInline(root.pluginId, entry)
+    if (!saved && !(root.holdFocusChosen && root.holdFocus === on))
+      return "couldn't save: set \"holdFocusRequests\": " + on + " in the plugin's entry in ~/.config/omarchy/shell.json"
+    Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Attention Glow",
+      on ? "Attention Glow: holding focus requests" : "Attention Glow: focus requests left alone",
+      "To change this later, run: omarchy-shell " + root.pluginId + " holdFocusRequests " + (on ? "off" : "on")])
+    return "ok"
   }
 
   // --- Hyprland --------------------------------------------------------------
@@ -185,7 +253,7 @@ Item {
 
   function applyHyprland() {
     appliedFile.setText(JSON.stringify(root.appliedState()))
-    if (!root.stealFocus) root.lua("hl.config({ misc = { focus_on_activate = false } })")
+    if (root.holdFocus) root.lua("hl.config({ misc = { focus_on_activate = false } })")
     root.jumpKeyTakenBy = ""
     if (root.jumpKey === "") return
     // A key the user chose replaces whatever was on it. The default key is
@@ -257,7 +325,7 @@ Item {
             // Sticky, so it waits until dismissed rather than fading before
             // it's read; short enough to fit a collapsed card's three lines.
             var used = root.jumpKeyTakenBy.length > 40 ? root.jumpKeyTakenBy.slice(0, 39) + "…" : root.jumpKeyTakenBy
-            Quickshell.execDetached(["notify-send", "-a", "Attention Glow", "-h", "boolean:omarchy-sticky:true",
+            Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Attention Glow", "--sticky",
               "Attention Glow: " + root.jumpKey + " is taken",
               "Kept your “" + used + "” binding, so there's no jump key. "
               + "Set jumpKey in shell.json to pick one."])
@@ -295,9 +363,16 @@ Item {
 
     // omarchy-shell io.github.shimon.attention-glow jump
     function jump(): string { return root.jump() }
+    // omarchy-shell io.github.shimon.attention-glow holdFocusRequests on|off
+    function holdFocusRequests(value: string): string {
+      var v = String(value).toLowerCase()
+      if (v === "on" || v === "true") return root.setHoldFocus(true)
+      if (v === "off" || v === "false") return root.setHoldFocus(false)
+      return "usage: holdFocusRequests on|off"
+    }
     // omarchy-shell io.github.shimon.attention-glow status
     function status(): string {
-      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, jumpKeyBound: root.jumpKey !== "" && root.jumpKeyTakenBy === "", jumpKeyTakenBy: root.jumpKeyTakenBy, stealFocus: root.stealFocus, landOnNewWindows: root.landOnNewWindows })
+      return JSON.stringify({ waiting: root.waiting, landing: root.landing.map(function(l) { return l.address }), jumpKey: root.jumpKey, jumpKeyBound: root.jumpKey !== "" && root.jumpKeyTakenBy === "", jumpKeyTakenBy: root.jumpKeyTakenBy, holdFocusRequests: root.holdFocusChosen ? root.holdFocus : null, landOnNewWindows: root.landOnNewWindows })
     }
   }
 

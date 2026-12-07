@@ -56,19 +56,46 @@ You need Omarchy with its Quickshell-based shell and the Lua Hyprland config
 omarchy plugin add https://github.com/shimon/omarchy-attention-glow --enable
 ```
 
-That's all. If the glow doesn't show up straight away, run
-`omarchy restart shell`.
+A few seconds later, a notification asks whether to hold focus requests:
 
-**What enabling it changes.** While the plugin runs, Hyprland's
-`misc.focus_on_activate` is off. That's the point of the plugin: a window that
-asks for focus can only wait and glow if it doesn't get focus. The plugin also
-binds the jump key, SUPER + U, but only if nothing else uses that key. Both
-are applied at runtime, never written into your config files (see
-[How it works](#how-it-works)), and both are settings: `stealFocus` and
-`jumpKey` below. Removing the plugin and running `hyprctl reload` puts
-everything back.
+![The first-run notification: "Attention Glow: hold focus requests?", with Turn on and No thanks buttons](docs/first-run.png)
 
-To try it, run this in a terminal, then focus another window within three
+Click **Turn on**. That's all.
+
+The plugin asks first because this changes how every window behaves, not just
+how it looks. Holding focus requests turns off Hyprland's
+`misc.focus_on_activate`, so a window that asks for focus doesn't get it: it
+glows and waits for you instead. That's the heart of the plugin. Without it,
+windows that ask take focus right away, and there's rarely anything left to
+glow.
+
+The notification stays until you answer. If you close it without choosing, it
+asks again the next time you log in. Your answer is saved as
+`holdFocusRequests` in the plugin's entry in `~/.config/omarchy/shell.json`;
+that's the only file the plugin writes. If the notification doesn't appear,
+run `omarchy restart shell`.
+
+The plugin also binds a jump key, SUPER + U, if nothing else uses that key.
+Both changes are applied at runtime and never written into your Hyprland
+config (see [How it works](#how-it-works)). Removing the plugin and running
+`hyprctl reload` puts everything back.
+
+### Changing your mind
+
+Turn holding focus requests on or off at any time:
+
+```bash
+omarchy-shell io.github.shimon.attention-glow holdFocusRequests on
+omarchy-shell io.github.shimon.attention-glow holdFocusRequests off
+```
+
+Or set `"holdFocusRequests": true` or `false` in the plugin's entry in
+`~/.config/omarchy/shell.json` (see [Settings](#settings)). To be asked again,
+remove `holdFocusRequests` from that entry.
+
+### Trying it
+
+With focus requests held, run this in a terminal, run this in a terminal, then focus another window within three
 seconds:
 
 ```bash
@@ -79,8 +106,8 @@ The terminal glows. Press SUPER + U to jump back to it.
 
 ## Settings
 
-All settings are optional. They go in the plugin's entry in
-`~/.config/omarchy/shell.json`:
+Settings go in the plugin's entry in `~/.config/omarchy/shell.json`. All are
+optional, and the first-run question fills in `holdFocusRequests` for you:
 
 ```json
 "plugins": [
@@ -90,7 +117,7 @@ All settings are optional. They go in the plugin's entry in
     "landingColor": "#fcd34d",
     "strength": 1,
     "jumpKey": "SUPER + U",
-    "stealFocus": false,
+    "holdFocusRequests": true,
     "landOnNewWindows": true
   }
 ]
@@ -102,10 +129,10 @@ All settings are optional. They go in the plugin's entry in
 | `landingColor` | `#fcd34d` | The landing. |
 | `strength` | `1` | Scales both effects, from `0` to `2`. |
 | `jumpKey` | `"SUPER + U"` | Hyprland key syntax: modifiers and a key joined by ` + `. `""` binds nothing. |
-| `stealFocus` | `false` | `true` leaves Hyprland's `focus_on_activate` alone. Windows that ask still take focus, so nothing will glow. |
+| `holdFocusRequests` | not set | `true` turns Hyprland's `focus_on_activate` off, so windows that ask glow and wait instead of taking focus. `false` leaves it alone. Not set means you haven't decided, and a notification asks. |
 | `landOnNewWindows` | `true` | Many apps ask for attention as their window opens, so a new window plays the landing as it gets focus. `false` keeps the landing for windows you come back to. |
 
-Changes apply when you save. A new `jumpKey` or `stealFocus` triggers a
+Changes apply when you save. A new `jumpKey` or `holdFocusRequests` triggers a
 `hyprctl reload`, which is how Hyprland puts back what the plugin changed
 before it applies the new values.
 
@@ -166,12 +193,16 @@ passes its panes' bells through. Check your agent's notification settings.
 The plugin is a single Omarchy shell `service`:
 
 - **Hyprland settings.** When the shell starts, and after every Hyprland
-  config reload, it runs `hyprctl eval` to set
-  `misc.focus_on_activate = false` and to bind the jump key to
-  `omarchy-shell io.github.shimon.attention-glow jump`. Before binding the
-  default key it checks `hyprctl binds -j` and skips a key that's taken. A config reload throws
-  both away, so the plugin applies them again on Hyprland's `configreloaded`
-  event.
+  config reload, it runs `hyprctl eval` to bind the jump key to
+  `omarchy-shell io.github.shimon.attention-glow jump` and, with
+  `holdFocusRequests` on, to set `misc.focus_on_activate = false`. Before
+  binding the default key it checks `hyprctl binds -j` and skips a key that's
+  taken. A config reload throws both away, so the plugin applies them again on
+  Hyprland's `configreloaded` event.
+- **The first-run question.** While `holdFocusRequests` isn't set, the plugin
+  asks once per login with a sticky notification. Its buttons run the
+  `holdFocusRequests on|off` command, which saves the answer in the plugin's
+  own entry in `shell.json` through the shell's settings API.
 - **Which windows are waiting.** The plugin follows Hyprland's own events. A
   window is waiting from its `urgent` event until it becomes active or closes.
   Quickshell's per-window `urgent` flag isn't used, because it stays false for
