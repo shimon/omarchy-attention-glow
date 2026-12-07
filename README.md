@@ -95,7 +95,7 @@ remove `holdFocusRequests` from that entry.
 
 ### Trying it
 
-With focus requests held, run this in a terminal, run this in a terminal, then focus another window within three
+With focus requests held, run this in a terminal, then focus another window within three
 seconds:
 
 ```bash
